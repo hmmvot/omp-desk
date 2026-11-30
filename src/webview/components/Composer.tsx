@@ -86,6 +86,7 @@ import { attachReader } from "../lib/attach-reader";
 import { useDraft } from "../lib/use-draft";
 import { readLinkedFiles } from "../lib/read-linked";
 import { AskDialog, AskOptionRow } from "./AskDialog";
+import { FormDialog } from "./FormDialog";
 import { AttachmentStrip } from "./AttachmentStrip";
 import { DraftEditor } from "./DraftEditor";
 import type { ChatModel, ChatUiRequest, ChatUiResponse } from "../../chat/model";
@@ -301,6 +302,8 @@ function DialogBody({
 					))}
 				</div>
 			);
+		case "form":
+			return <FormDialog key={request.id} request={request} onRespond={data => onRespond({ id: request.id, data })} />;
 		case "ask":
 			return <AskDialog key={request.id} request={request} onRespond={answers => onRespond({ id: request.id, answers })} />;
 		case "confirm":
@@ -1145,7 +1148,7 @@ export function Composer({ client, snapshot, progressAvailable = true, onRewind,
 	const dialog = request !== null && canPrompt ? (
 			<>
 				<div className="omp-ask">
-					{request.method !== "ask" && (
+					{request.method !== "ask" && request.method !== "form" && (
 						<div className="omp-ask-title">
 							{request.title.length > 0 ? request.title : "the session is waiting for a response"} ·{" "}
 							<code>{request.method}</code>
