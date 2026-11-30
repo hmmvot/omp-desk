@@ -61,7 +61,7 @@ import type { Logger } from "../shared/logger.ts";
 import { fileSearchValue, normalizeSymbolQuery } from "../shared/selection-query.ts";
 import type { RecentSessions } from "./recent-sessions.ts";
 
-/** The chat commands a page sends; each but the field-less read-only `omp:chat-magic-keywords-read` is deduplicated by its own request id in the conversation. */
+/** The chat commands a page sends; each but the read-only `omp:chat-magic-keywords-read` (no fields) and `omp:chat-form-image-read` (its own request id correlates only the answer, and a repeat is served again from the form's results) is deduplicated by its own request id in the conversation. */
 export const CHAT_COMMAND_TYPES: ReadonlySet<string> = new Set([
 	"omp:chat-prompt",
 	"omp:chat-steer",
@@ -76,6 +76,7 @@ export const CHAT_COMMAND_TYPES: ReadonlySet<string> = new Set([
 	"omp:chat-btw-request",
 	"omp:chat-subagent-read",
 	"omp:chat-magic-keywords-read",
+	"omp:chat-form-image-read",
 	"omp:chat-navigate",
 ]);
 

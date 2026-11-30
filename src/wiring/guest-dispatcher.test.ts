@@ -70,7 +70,7 @@ if (typeof module.registerHooks === "function") {
 }
 
 const stub = await import("./vscode-test-stub.ts");
-const { registerGuestDispatcher } = await import("./guest-dispatcher.ts");
+const { registerGuestDispatcher, CHAT_COMMAND_TYPES } = await import("./guest-dispatcher.ts");
 const { GUEST_PROTOCOL_VERSION } = await import("../protocol/messages.ts");
 const { DETAIL_VIEW_TYPE, LEGACY_DETAIL_VIEW_TYPE } = await import("../host/detail-tabs.ts");
 const { TAB_INPUT_VIEW_TYPE_PREFIX } = await import("../host/bridge-identity.ts");
@@ -299,6 +299,19 @@ describe("each message reaches its owner", () => {
 		assert.equal(w.chatMessages[0]!.tabId, TAB);
 		assert.equal(w.chatMessages[0]!.message.type, "omp:chat-abort");
 		assert.equal(w.chatMessages[0]!.page.id, `page-of-${SLOT}`);
+	});
+
+	it("sends a form picture read to the conversation with the panel's page, and takes no mutation slot of its own", async () => {
+		const w = world();
+		const live = w.editor();
+		const read = { type: "omp:chat-form-image-read", requestId: REQUEST, formId: "form-1", src: "pics/a.png" };
+		await w.dispatcher.handleMessage(index, SLOT, live.panel, read);
+		assert.deepEqual(w.chatMessages.map(call => [call.tabId, call.message, call.page.id]), [[TAB, read, `page-of-${SLOT}`]]);
+		assert.equal(CHAT_COMMAND_TYPES.has("omp:chat-form-image-read"), true);
+		assert.deepEqual(w.logged, [], "an answered read leaves nothing in the log");
+		await w.dispatcher.handleMessage(index, SLOT, live.panel, { ...read, src: "x".repeat(4097) });
+		await w.dispatcher.handleMessage(index, SLOT, live.panel, { type: "omp:chat-form-image-read", requestId: "not-an-id", formId: "form-1", src: "a.png" });
+		assert.equal(w.chatMessages.length, 1, "a read the boundary refuses never reaches the conversation");
 	});
 
 	it("sends a terminal link of a chat editor to the terminal and the terminal vocabulary of a terminal editor", async () => {

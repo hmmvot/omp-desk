@@ -35,6 +35,7 @@ import { chatTurnInProgress, createChatModel, sameEpoch, setChatPhase, snapshotO
 import { MAX_ATTACH_ITEMS } from "../shared/attach-limits.ts";
 import { MAX_CHAT_TEXT_LENGTH, splitChatSnapshot } from "../protocol/chat-messages.ts";
 import type { ChatHostMessage, ChatWebviewMessage, ChatSubagentRequestMessage, ChatDisplayPreferences, ChatQueueRemoveMessage, ChatQueueResultEntry, ChatAbortResultMessage, ChatNavigateResultMessage, ChatOperationMessage } from "../protocol/chat-messages.ts";
+import { FORM_IMAGE_TOO_LARGE_REASON, type ChatFormImageMessage, type ChatFormImageReadMessage, type ChatFormImageReason } from "../protocol/form-image-messages.ts";
 import type { ChatBtwHostMessage, ChatBtwMessage, ChatBtwRequestMessage } from "../protocol/btw-messages.ts";
 import type { PendingOperation, PendingOperations, PendingChange } from "./pending-operations.ts";
 import type { PendingKind } from "../shared/pending-operation.ts";
@@ -64,6 +65,7 @@ import type { CodeTheme } from "../chat/code-theme.ts";
 import type { ChatKeyHint } from "../shared/key-hints.ts";
 import type { LinkRuleEntry } from "../shared/link-rules.ts";
 import type { MagicKeywordId } from "../shared/magic-keywords.ts";
+import { createFormImageLoader, formImageSources, type FormImageLoader, type FormImageLoaderOptions, type FormImageResult } from "./form-images.ts";
 
 /** How long an answer to `omp:chat-magic-keywords-read` is reused for the same tab before OMP's CLI is asked again. */
 const MAGIC_KEYWORDS_REUSE_MS = 5_000;
@@ -203,6 +205,8 @@ export interface ChatRuntimeOptions {
 	readonly profileOf?: (tabId: string) => string | null;
 	/** Test seam: the clock of the 5 s reuse of a magic-keywords answer, in milliseconds; defaults to `Date.now`. */
 	readonly now?: () => number;
+	/** Test seam: the loader's own seams (name resolution, volume query, transport, clock, `realpath`) for the pictures of an `ask` form. */
+	readonly formImages?: Omit<FormImageLoaderOptions, "sources" | "workingDirectory">;
 }
 
 /**
@@ -256,6 +260,12 @@ export class ChatRuntime {
 	 */
 	readonly #magicKeywordReads = new Map<string, { readonly cwd: string | undefined; readonly profile: string | null; readonly read: Promise<readonly MagicKeywordId[] | null> }>();
 	readonly #magicKeywordAnswers = new Map<string, { readonly cwd: string | undefined; readonly profile: string | null; readonly at: number; readonly keywords: readonly MagicKeywordId[] }>();
+	/**
+	 * The pictures of each pending `form` dialog of a tab, by the form's request id (see {@link ChatRuntime.#serveFormImage}). Host-side
+	 * only: never part of a `ChatUiRequest`, a snapshot or a replay. An entry is made when the form is seen, its loader on the first read,
+	 * and both are freed when the form is answered or withdrawn, when the tab's conversation is dropped, or when a read finds it no longer pending.
+	 */
+	readonly #formImages = new Map<string, Map<string, { readonly html: string; readonly sources: readonly string[]; loader: FormImageLoader | null }>>();
 
 	readonly #unlistenPending: (() => void) | null;
 
@@ -572,6 +582,7 @@ export class ChatRuntime {
 	async handleMessage(tabId: string, message: ChatWebviewMessage, origin: ChatPage | null): Promise<ChatCommandOutcome> {
 		// Before every check that refuses a route that cannot write or a tab that has no session: it reads settings and nothing else.
 		if (message.type === "omp:chat-magic-keywords-read") return this.#serveMagicKeywords(tabId, origin);
+		if (message.type === "omp:chat-form-image-read") return this.#serveFormImage(tabId, message, origin);
 		const conversation = this.#conversations.get(tabId);
 		if (conversation === undefined) {
 			// A stopped session whose conversation was released still shows its Resume button; the
@@ -748,6 +759,73 @@ export class ChatRuntime {
 		return "accepted";
 	}
 
+	/**
+	 * Answer `omp:chat-form-image-read` to the asking page alone, always: a read that cannot be served (no conversation, no live session, a form
+	 * that is not pending, a source the form does not hold) is answered `not an image of this form`, because an unanswered read would keep one of
+	 * the page's four slots for good. Read-only and served on every route; it writes nothing and takes no writer authority. The log names the
+	 * fixed reason only, never the source or a path.
+	 */
+	async #serveFormImage(tabId: string, message: ChatFormImageReadMessage, origin: ChatPage | null): Promise<ChatCommandOutcome> {
+		if (origin === null) return "ignored";
+		const loader = this.#formLoader(tabId, message.formId);
+		const result: FormImageResult = loader === null ? { ok: false, reason: "not an image of this form" } : await loader.read(message.src);
+		const { requestId, formId } = message;
+		const reply: ChatFormImageMessage = result.ok
+			? { type: "omp:chat-form-image", requestId, formId, ok: true, dataUri: result.dataUri }
+			: { type: "omp:chat-form-image", requestId, formId, ok: false, reason: result.reason };
+		let reason: ChatFormImageReason | null = result.ok ? null : result.reason;
+		// The bridge route refuses a reply over its frame ceiling: the page is told so, never sent a fragmented picture.
+		if (origin.post(reply) === "too-large") {
+			origin.post({ type: "omp:chat-form-image", requestId, formId, ok: false, reason: FORM_IMAGE_TOO_LARGE_REASON });
+			reason = FORM_IMAGE_TOO_LARGE_REASON;
+		}
+		if (reason !== null) this.#options.log?.debug(`tab ${tabId}: a form picture was not served (${reason})`);
+		return "accepted";
+	}
+
+	/** The loader of the pending `form` dialog `formId` of the tab's live conversation, made on first use; `null` when there is none. */
+	#formLoader(tabId: string, formId: string): FormImageLoader | null {
+		const conversation = this.#conversations.get(tabId);
+		const session = conversation?.session ?? null;
+		// A conversation that is not live has no form to read pictures for.
+		if (conversation === undefined || session === null || session.phase !== "live") return null;
+		// What is no longer pending was answered or withdrawn: its results are freed even when no cancel reached this runtime.
+		for (const id of [...(this.#formImages.get(tabId)?.keys() ?? [])]) if (pendingForm(session, id) === null) this.#closeForm(tabId, id);
+		const html = pendingForm(session, formId);
+		if (html === null) return null;
+		const entry = this.#formEntry(tabId, formId, html);
+		entry.loader ??= createFormImageLoader({ ...this.#options.formImages, sources: entry.sources, workingDirectory: session.model.header?.cwd ?? conversation.cwd });
+		return entry.loader;
+	}
+
+	/** The tab's record of a pending form: its picture sources, scanned once from `html` when the form is first seen. */
+	#formEntry(tabId: string, formId: string, html: string): { readonly html: string; readonly sources: readonly string[]; loader: FormImageLoader | null } {
+		let forms = this.#formImages.get(tabId);
+		const known = forms?.get(formId);
+		if (known !== undefined && known.html === html) return known;
+		if (known !== undefined) this.#closeForm(tabId, formId);
+		if (forms === undefined) {
+			forms = new Map();
+			this.#formImages.set(tabId, forms);
+		}
+		const entry = { html, sources: formImageSources(html), loader: null as FormImageLoader | null };
+		forms.set(formId, entry);
+		return entry;
+	}
+
+	/** The form was answered or withdrawn: its loader is disposed and its results freed. */
+	#closeForm(tabId: string, formId: string): void {
+		const forms = this.#formImages.get(tabId);
+		forms?.get(formId)?.loader?.dispose();
+		forms?.delete(formId);
+		if (forms?.size === 0) this.#formImages.delete(tabId);
+	}
+
+	#closeForms(tabId: string): void {
+		for (const entry of this.#formImages.get(tabId)?.values() ?? []) entry.loader?.dispose();
+		this.#formImages.delete(tabId);
+	}
+
 	#nextNonce(): string {
 		this.#generation += 1;
 		return `${this.#options.hostNonce}-${this.#generation}`;
@@ -801,6 +879,7 @@ export class ChatRuntime {
 		// A replaced conversation never reuses the answer of the old one, nor joins its read in flight.
 		this.#magicKeywordAnswers.delete(tabId);
 		this.#magicKeywordReads.delete(tabId);
+		this.#closeForms(tabId);
 		const existing = this.#conversations.get(tabId);
 		if (existing === undefined) return;
 		existing.disposed = true;
@@ -843,9 +922,13 @@ export class ChatRuntime {
 				return;
 			}
 			case "ui-request":
+				// The form's picture sources are scanned once, when it is seen, and kept here beside it, never in the request itself.
+				if (output.request.method === "form") this.#formEntry(tabId, output.request.id, output.request.html);
 				this.#broadcast(conversation, { type: "omp:chat-ui-request", epoch: output.epoch, request: output.request });
 				return;
 			case "ui-cancel":
+				// Answered by the page or withdrawn by OMP: the form's results are freed.
+				this.#closeForm(tabId, output.targetId);
 				this.#broadcast(conversation, { type: "omp:chat-ui-cancel", epoch: output.epoch, targetId: output.targetId });
 				return;
 			case "open-url":
@@ -1389,6 +1472,13 @@ export class ChatRuntime {
 		const message = this.#feedbackMessage(conversation, text);
 		if (message !== null) this.#broadcast(conversation, message);
 	}
+}
+
+/** The HTML of the pending `form` dialog `formId` of a session (current or queued), or `null` when none is pending. */
+function pendingForm(session: RpcSession, formId: string): string | null {
+	const { uiRequest, uiQueue } = session.model;
+	const request = uiRequest?.id === formId ? uiRequest : uiQueue.find(queued => queued.id === formId);
+	return request?.method === "form" ? request.html : null;
 }
 
 function activityOfModel(model: ChatModel): ConversationActivity {

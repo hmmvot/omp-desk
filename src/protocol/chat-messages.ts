@@ -27,6 +27,7 @@
  * | `omp:chat-keys` | the key each Desk command of the empty state effectively has (the user's own rebinding or removal applied) and the other commands that may take it; epoch-free, window-wide |
  * | `omp:chat-link-rules` | the user's link rules (`ompDesk.chatLinkRules`, user settings only) that the page draws as links in assistant text; epoch-free, window-wide |
  * | `omp:chat-magic-keywords` | the magic keywords OMP currently acts on for the tab (the answer to `omp:chat-magic-keywords-read`, to the asking page only); epoch-free |
+ * | `omp:chat-form-image` | the picture one source of the open `ask` form names, as a `data:` URI or a failure reason (the answer to `omp:chat-form-image-read`, to the asking page only; `form-image-messages.ts`); epoch-free |
  * | `omp:chat-operation` | the action the user asked for on this tab that is still being processed (kind, step id, elapsed time, request id), or none, with the end of the last one; epoch-free presentation only |
  * | `omp:chat-queue-result` | the outcome of a queue removal or promotion the page requested |
  * | `omp:chat-send-result` | correlated text admission, refusal, uncertain delivery, or a terminal-UI command the host answered itself; not a turn result |
@@ -36,7 +37,7 @@
  * | `omp:chat-btw`, `omp:chat-btw-delta`, `omp:chat-btw-result` | `/btw` side questions: records, streamed text and the answer to a panel request (`btw-messages.ts`); never part of the transcript |
  *
  * Page → host: `omp:chat-prompt`, `-steer`, `-follow-up`, `-abort`, `-ui-response`,
- * `-load-older`, `-resume`, `-reconnect`, `-restart`, `-subagent-read`, `-magic-keywords-read`, `-queue-remove`, `-navigate`, `-btw-request`.
+ * `-load-older`, `-resume`, `-reconnect`, `-restart`, `-subagent-read`, `-magic-keywords-read`, `-form-image-read`, `-queue-remove`, `-navigate`, `-btw-request`.
  * Every mutation carries a page-minted `requestId`, which the host uses as the
  * exactly-once key (the rpc command id is `vsc:<requestId>`).
  */
@@ -89,6 +90,7 @@ import { isEmptyStateKeyCommand, MAX_KEY_CONFLICTS, MAX_KEY_HINTS, MAX_KEY_LENGT
 import { MAX_LINK_RULES, parseLinkRuleEntry, type LinkRuleEntry } from "../shared/link-rules.ts";
 import { isMagicKeywordId, MAGIC_KEYWORDS, type MagicKeywordId } from "../shared/magic-keywords.ts";
 import { parseBtwHostMessage, parseBtwRequest, type ChatBtwHostMessage, type ChatBtwRequestMessage } from "./btw-messages.ts";
+import { parseFormImageHostMessage, parseFormImageRead, type ChatFormImageMessage, type ChatFormImageReadMessage } from "./form-image-messages.ts";
 import { formDataBytes } from "./rpc.ts";
 
 // Bounds
@@ -434,6 +436,7 @@ export type ChatHostMessage =
 	| ChatKeysMessage
 	| ChatLinkRulesMessage
 	| ChatMagicKeywordsMessage
+	| ChatFormImageMessage
 	| ChatOperationMessage
 	| ChatStateMessage
 	| ChatSnapshotMessage
@@ -552,6 +555,7 @@ export type ChatWebviewMessage =
 	| ChatLoadOlderMessage
 	| ChatSubagentRequestMessage
 	| ChatMagicKeywordsReadMessage
+	| ChatFormImageReadMessage
 	| ChatResumeMessage
 	| ChatReconnectMessage
 	| ChatRestartMessage
@@ -1449,6 +1453,8 @@ export function parseChatHostMessage(value: unknown): ChatHostMessage | null {
 			if (epoch === null || !isName(value.targetId, MAX_ID_LENGTH)) return null;
 			return { type: "omp:chat-ui-cancel", epoch, targetId: value.targetId };
 		}
+		case "omp:chat-form-image":
+			return parseFormImageHostMessage(value);
 		case "omp:chat-btw":
 		case "omp:chat-btw-delta":
 		case "omp:chat-btw-result": {
@@ -1602,6 +1608,8 @@ export function parseChatWebviewMessage(value: unknown): ChatWebviewMessage | nu
 			const epoch = parseChatEpoch(value.epoch);
 			return epoch === null ? null : parseBtwRequest(value, requestId, epoch);
 		}
+		case "omp:chat-form-image-read":
+			return parseFormImageRead(value, requestId);
 		default:
 			return null;
 	}
