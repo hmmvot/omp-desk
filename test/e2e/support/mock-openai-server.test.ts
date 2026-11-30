@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
-import { startMockServer, SUBAGENT_STEPS, toolCallOf, type MockServer } from "../fixtures/mock-openai-server.ts";
+import { ASK_FORM_HTML, FULL_USER_TEXT_LIMIT, startMockServer, SUBAGENT_STEPS, toolCallOf, type MockServer } from "../fixtures/mock-openai-server.ts";
 
 interface Delta {
 	readonly content?: string;
@@ -54,6 +54,18 @@ describe("mock model server tool markers", () => {
 		const without = await complete(server, [{ role: "user", content: "[bg:node -e 1]" }], ["read"]);
 		assert.equal(without.call, null);
 		assert.match(without.text, /^Mock reply to: \[bg:node -e 1\]/);
+	});
+
+	it("answers [ask] with one ask call of the fixed form, then records the tool result's text, bounded, for the follow-up", async () => {
+		const asked = { role: "user", content: "pick one [ask]" };
+		const first = await complete(server, [asked], ["ask", "read"]);
+		assert.deepEqual(first, { text: "", call: { name: "ask", args: { html: ASK_FORM_HTML } } });
+		const answer = `User answers:\n${JSON.stringify({ db: "SQLite" })}${"x".repeat(FULL_USER_TEXT_LIMIT)}`;
+		const followUp = await complete(server, [asked, { role: "assistant", content: "", tool_calls: [] }, { role: "tool", tool_call_id: "call_mock_1", content: answer }], ["ask", "read"]);
+		assert.deepEqual(followUp, { text: "Tool result received.", call: null });
+		const recorded = server.requests.at(-1)!;
+		assert.equal(recorded.toolResultText, answer.slice(0, FULL_USER_TEXT_LIMIT));
+		assert.equal(server.requests.at(-2)!.toolResultText, "", "a request without a tool result records none");
 	});
 
 	it("answers [agent:<name>] with a task call in the shape the offered schema asks for, and the subagent's own requests with blocking bash steps, then a closing text", async () => {

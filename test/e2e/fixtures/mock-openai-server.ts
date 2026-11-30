@@ -9,6 +9,8 @@
  *   - `[bg:<command>]` anywhere in it (the command holds no `]`): the first completion calls OMP's `bash` tool once with
  *     `{ command, async: true }`, which starts a background job and returns at once; once the tool result is in the
  *     conversation the model answers with `Tool result received.`, as for `[tool:]`
+ *   - `[ask]` anywhere in it: the first completion calls OMP's `ask` tool once with the fixed form `ASK_FORM_HTML` (a radio group, a checkbox
+ *     group, a text box and a `data:` PNG); once the tool result is in the conversation the model answers with `Tool result received.`
  *   - `[agent:<name>]` anywhere in it: the first completion calls OMP's `task` tool, spawning a subagent `<name>` whose assignment
  *     carries `[subagent-work]`; the subagent works in `SUBAGENT_STEPS` blocking `bash` calls of `SUBAGENT_STEP_MS` each and then
  *     answers `Probe finished.`, so it stays running long enough to watch its HUD row and its tab; the parent's follow-ups answer `Tool result received.`
@@ -35,6 +37,8 @@ export interface RecordedRequest {
 	readonly messageCount: number;
 	readonly hasToolResult: boolean;
 	readonly imageBytes: readonly number[];
+	/** The text of the last tool result in the conversation (the `ask` tool's `User answers: {json}`, or OMP's cancelled message), empty when there is none. */
+	readonly toolResultText: string;
 	readonly reply: string;
 }
 
@@ -105,13 +109,37 @@ function chunk(id: string, model: string, delta: Record<string, unknown>, finish
 	return { id, object: "chat.completion.chunk", created: Math.floor(Date.now() / 1000), model, choices: [{ index: 0, delta, finish_reason: finishReason }] };
 }
 
+/** A 8x8 green PNG, as OMP's `ask` form shows it: a `data:` source needs no host read. */
+export const ASK_FORM_PNG_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR4nGPQWBCFFTEMLQkAR+xIgWLXeVkAAAAASUVORK5CYII=";
+
+/**
+ * The form the `[ask]` marker asks with: a context line and a picture, a radio group (two options, so OMP adds its free-text "Other"),
+ * a checkbox group (three options, also with "Other") and a labelled text box. The question of each field is its legend or label.
+ */
+export const ASK_FORM_HTML = [
+	"<form>",
+	"<p>Set up the new service.</p>",
+	`<img src="data:image/png;base64,${ASK_FORM_PNG_BASE64}" alt="Status picture">`,
+	"<fieldset><legend>Which database?</legend>",
+	'<label><input type="radio" name="db" value="pg"> Postgres</label>',
+	'<label><input type="radio" name="db" value="my"> MySQL</label>',
+	"</fieldset>",
+	"<fieldset><legend>Which features?</legend>",
+	'<label><input type="checkbox" name="features" value="auth"> Auth</label>',
+	'<label><input type="checkbox" name="features" value="cache"> Cache</label>',
+	'<label><input type="checkbox" name="features" value="logs"> Logs</label>',
+	"</fieldset>",
+	'<label>Project name <input type="text" name="project"></label>',
+	"</form>",
+].join("\n");
+
 /** A subagent (`[subagent-work]`) works in this many blocking `bash` calls of this many ms each: its transcript grows and its HUD row changes for tens of seconds. */
 export const SUBAGENT_STEPS = 10;
 export const SUBAGENT_STEP_MS = 4_000;
 export const SUBAGENT_WORK_MS = SUBAGENT_STEPS * SUBAGENT_STEP_MS;
 
 /**
- * The one tool call a user marker asks for: `[tool:<path>]` is a `read`, `[bg:<command>]` a background `bash` job,
+ * The one tool call a user marker asks for: `[tool:<path>]` is a `read`, `[bg:<command>]` a background `bash` job, `[ask]` an `ask` of {@link ASK_FORM_HTML},
  * `[agent:<name>]` a `task` call that spawns a subagent called `<name>` (its assignment carries `[subagent-work]`; the subagent's own
  * requests then answer with {@link SUBAGENT_STEPS} blocking `bash` calls, one per completion, and a closing text). Null for a message without a marker
  * or once a subagent's steps are done. `toolResults` is the number of tool results already in the conversation.
@@ -120,6 +148,7 @@ export const SUBAGENT_WORK_MS = SUBAGENT_STEPS * SUBAGENT_STEP_MS;
 export function toolCallOf(userText: string, tools: readonly ToolDefinition[] = [], toolResults = 0): { readonly name: string; readonly target: string; readonly args: Record<string, unknown> } | null {
 	const read = /\[tool:([^\]]+)\]/.exec(userText);
 	if (read !== null) return { name: "read", target: read[1], args: { path: read[1] } };
+	if (/\[ask\]/.test(userText)) return { name: "ask", target: "form", args: { html: ASK_FORM_HTML } };
 	const background = /\[bg:([^\]]+)\]/.exec(userText);
 	if (background !== null) return { name: "bash", target: background[1], args: { command: background[1], async: true, i: "Starting a background job" } };
 	const agent = /\[agent:([^\]]+)\]/.exec(userText);
@@ -152,7 +181,8 @@ async function respond(request: IncomingMessage, response: ServerResponse, reque
 	const images = imageSizesOf(lastUser?.content);
 	const imageNote = images.length === 0 ? "" : ` [image bytes: ${images.join(",")}]`;
 	const reply = call !== null ? "" : subagent ? "Probe finished." : hasToolResult && marker !== null ? "Tool result received." : `Mock reply to: ${userText.replace(/\s+/g, " ").trim().slice(0, 200)}${imageNote}`;
-	requests.push({ model, stream: body.stream === true, toolNames, lastRole: last?.role ?? "", lastUserText: userText.slice(0, 200), fullUserText: userText.slice(0, FULL_USER_TEXT_LIMIT), messageCount: messages.length, hasToolResult, imageBytes: images, reply: call !== null ? `<tool call ${call.name} ${call.target}>` : reply });
+	const lastTool = [...messages].reverse().find(message => message.role === "tool");
+	requests.push({ model, stream: body.stream === true, toolNames, lastRole: last?.role ?? "", lastUserText: userText.slice(0, 200), fullUserText: userText.slice(0, FULL_USER_TEXT_LIMIT), messageCount: messages.length, hasToolResult, toolResultText: lastTool === undefined ? "" : textOf(lastTool.content).slice(0, FULL_USER_TEXT_LIMIT), imageBytes: images, reply: call !== null ? `<tool call ${call.name} ${call.target}>` : reply });
 
 	const id = `chatcmpl-mock-${requests.length}`;
 	const usage = { prompt_tokens: 120 + messages.length * 10, completion_tokens: 12, total_tokens: 132 + messages.length * 10 };
