@@ -162,6 +162,15 @@ describe("login", () => {
 		session.dispose();
 	});
 
+	it("answers an HTML form request with cancelled too, so OMP never waits on it", async () => {
+		const peer = providerPeer((frame, self) => { if (frame.type === "login") self.ui("form", { html: "<form></form>" }); });
+		const session = await startLoginSession({ scope: SCOPE, spawner: fakeSpawner(() => peer).spawner });
+		void session.login("x", hooks());
+		await tick(); await tick();
+		assert.deepEqual(peer.uiResponses().map(frame => frame.cancelled), [true]);
+		session.dispose();
+	});
+
 	it("ends the process when the user dismisses the prompt, and does not answer it", async () => {
 		const peer = providerPeer((frame, self) => { if (frame.type === "login") self.ui("input", { title: "Paste the code" }); });
 		const session = await startLoginSession({ scope: SCOPE, spawner: fakeSpawner(() => peer).spawner });

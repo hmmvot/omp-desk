@@ -922,6 +922,37 @@ ${ANSI_STYLES}
 .omp-ask-actions .omp-btn:hover:not(:disabled) { background: var(--vscode-toolbar-hoverBackground, var(--vscode-list-hoverBackground)); color: var(--vscode-foreground); }
 .vscode-high-contrast .omp-ask-actions .omp-btn, .vscode-high-contrast-light .omp-ask-actions .omp-btn { border-color: var(--omp-border); }
 
+/* The HTML ask form: one card of bounded height that scrolls its body; Submit stays the last row below the scroll. */
+.omp-form { min-width: 0; }
+.omp-form-card { display: flex; flex-direction: column; gap: 6px; min-width: 0; max-height: 60vh; }
+.omp-form-body { display: flex; flex-direction: column; gap: 10px; min-width: 0; min-height: 0; overflow-y: auto; overflow-x: hidden; }
+.omp-form-section { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.omp-form-section--fieldset { border-top: 1px solid var(--omp-border); padding-top: 8px; }
+.omp-form-section--fieldset:first-child { border-top: 0; padding-top: 0; }
+.omp-form-legend { font-weight: 600; overflow-wrap: anywhere; }
+.omp-form-heading { font-weight: 600; white-space: pre-line; overflow-wrap: anywhere; }
+.omp-form-text { margin: 0; white-space: pre-line; overflow-wrap: anywhere; }
+.omp-form-text code, .omp-form-heading code, .omp-form-list code, .omp-form-table code { font-family: var(--omp-mono); font-size: var(--omp-mono-size); background: var(--vscode-textCodeBlock-background); border-radius: var(--omp-radius); padding: 0 3px; }
+.omp-form-list { margin: 0; padding-left: 20px; overflow-wrap: anywhere; white-space: pre-line; }
+.omp-form-pre { font-family: var(--omp-mono); font-size: var(--omp-mono-size); background: var(--vscode-textCodeBlock-background); border-radius: var(--omp-radius); padding: 4px 6px; margin: 0; overflow-x: auto; white-space: pre; }
+.omp-form-table-wrap { max-width: 100%; overflow-x: auto; }
+.omp-form-table { border-collapse: collapse; font-size: 12px; }
+.omp-form-table th, .omp-form-table td { border: 1px solid var(--omp-border); padding: 2px 8px; text-align: left; vertical-align: top; white-space: pre-line; }
+.omp-form-table th { font-weight: 600; }
+.omp-form-image { color: var(--omp-muted); font-size: 11px; overflow-wrap: anywhere; }
+.omp-form-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.omp-form-label { overflow-wrap: anywhere; white-space: pre-line; }
+.omp-form-required { color: var(--vscode-errorForeground); }
+.omp-form-hint { color: var(--omp-muted); font-size: 11px; }
+.omp-form-options { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.omp-form-select { width: 100%; }
+.omp-form-error { color: var(--vscode-errorForeground); font-size: 11px; overflow-wrap: anywhere; }
+.omp-form-field [aria-invalid="true"] { border-color: var(--vscode-inputValidation-errorBorder, var(--vscode-errorForeground)); }
+.omp-form-options[aria-invalid="true"] { border: 1px solid var(--vscode-inputValidation-errorBorder, var(--vscode-errorForeground)); border-radius: var(--omp-radius-card); }
+.omp-form-submit { display: flex; flex-direction: column; gap: 6px; flex: 0 0 auto; }
+.omp-form-submit .omp-ask-help { margin-bottom: 0; }
+.omp-form-submit .omp-attach-error { margin-bottom: 0; }
+
 /* ── small shared parts ─────────────────────────────────────────────────── */
 
 .omp-empty-note { color: var(--omp-muted); font-size: 11px; padding: 2px 4px; }

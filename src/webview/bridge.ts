@@ -250,6 +250,8 @@ function bridgeOperation(message: GuestWebviewMessage): string | null {
 			return "chat-subagent-read";
 		case "omp:chat-magic-keywords-read":
 			return "chat-magic-keywords-read";
+		case "omp:chat-form-image-read":
+			return "chat-form-image-read";
 		case "omp:chat-resume":
 			return "chat-resume";
 		case "omp:chat-reconnect":

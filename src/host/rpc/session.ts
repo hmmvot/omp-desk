@@ -30,6 +30,7 @@ import {
 	applyChatOlder,
 	applyChatRewrite,
 	askAnswersMatch,
+	MAX_FORM_DATA_BYTES,
 	applyChatUiCancel,
 	applyChatUiRequest,
 	compactionReportOf,
@@ -112,6 +113,7 @@ import {
 	classifySlashInput,
 	encodeCommand,
 	encodeUiResponse,
+	formDataBytes,
 	isIdentityRpcFailure,
 	isRecoverableRpcFailure,
 	isResponseFrame,
@@ -2018,6 +2020,9 @@ export class RpcSession {
 		if (this.#mutationFence !== null || request === undefined || this.#model.phase !== "live" || !this.#identityVerified) return false;
 		// An `ask` answer the child would refuse (the child throws on a mismatch) never reaches it.
 		if ("answers" in response && !(request.method === "ask" && askAnswersMatch(request, response.answers))) return false;
+		// A form is answered with `data` or cancelled, and `data` settles nothing else. The host does not parse the form, so it cannot check the names; it checks the transport size only.
+		if ("data" in response && !(request.method === "form" && formDataBytes(response.data) <= MAX_FORM_DATA_BYTES)) return false;
+		if (request.method === "form" && !("data" in response) && !("cancelled" in response)) return false;
 		const answer =
 			"value" in response
 				? { value: response.value }
@@ -2025,7 +2030,9 @@ export class RpcSession {
 					? { confirmed: response.confirmed }
 					: "answers" in response
 						? { answers: response.answers }
-						: ({ cancelled: true } as const);
+						: "data" in response
+							? { data: response.data }
+							: ({ cancelled: true } as const);
 		try {
 			await this.#channel.writeLine(encodeUiResponse(response.id, answer));
 		} catch (error) {
@@ -3160,6 +3167,7 @@ export class RpcSession {
 			case "confirm":
 			case "input":
 			case "ask":
+			case "form":
 			case "editor": {
 				const normalized = normalizeUiRequest(frame);
 				if (normalized === null) {
@@ -3168,8 +3176,8 @@ export class RpcSession {
 					if (typeof id === "string") void this.#channel.writeLine(encodeUiResponse(id, { cancelled: true })).catch(() => undefined);
 					return;
 				}
-				// The page counts an `ask` timeout down to the moment OMP started it, which is the moment this frame arrived.
-				const request = normalized.method === "ask" && normalized.timeoutMs !== undefined ? { ...normalized, expiresAt: this.#timers.now() + normalized.timeoutMs } : normalized;
+				// The page counts an `ask` or `form` timeout down to the moment OMP started it, which is the moment this frame arrived.
+				const request = (normalized.method === "ask" || normalized.method === "form") && normalized.timeoutMs !== undefined ? { ...normalized, expiresAt: this.#timers.now() + normalized.timeoutMs } : normalized;
 				this.#model = applyChatUiRequest(this.#model, request);
 				this.#restartCommandDeadlines();
 				if (this.#live) this.#emit({ type: "ui-request", epoch: this.epoch, request });

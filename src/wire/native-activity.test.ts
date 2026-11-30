@@ -4,6 +4,7 @@ import { createOmpHostControlAdapter, type OmpExtensionContext } from "../omp/ho
 import { CONTROL_NATIVE_ACTIVITY_CAPACITY, type ControlNativeActivityOutcome } from "./control-protocol.ts";
 import { NativeActivityLedger, type NativeActivityHook } from "./native-activity.ts";
 import type { NotificationSuppression } from "./notifications.ts";
+import { FORM_REQUEST_TITLE } from "../shared/form-request-title.ts";
 
 function native(includeWork = true) {
 	const state = { id: "session-a", idle: true, queued: false, jobs: 0, agents: [] as Record<string, unknown>[], registryThrows: false,
@@ -238,6 +239,20 @@ describe("native main-session user waits", () => {
 		assert.equal(n.ledger.pendingRequest, null);
 		const captured = JSON.stringify(n.adapter.nativeActivity!("a".repeat(32)));
 		for (const secret of ["secret second line", "secret option", "secret payload"]) assert.equal(captured.includes(secret), false);
+	});
+
+	it("notifies an ask that carries an HTML form with the fixed form title and none of its markup", () => {
+		const n = native();
+		n.state.idle = false;
+		n.event("agent_start");
+		n.event("tool_execution_start", { toolCallId: "form", toolName: "ask", args: { html: "<form><input name=\"secret-field\"></form>", private: "secret payload" } });
+		assert.deepEqual(n.read(), [{ kind: "request-pending", requestId: "ask_start:form", requestKind: "select", question: FORM_REQUEST_TITLE }]);
+		assert.deepEqual(n.ledger.pendingRequest, { id: "ask_start:form", kind: "select", question: FORM_REQUEST_TITLE });
+		const captured = JSON.stringify(n.adapter.nativeActivity!("a".repeat(32)));
+		for (const secret of ["secret-field", "<form>", "secret payload"]) assert.equal(captured.includes(secret), false);
+		n.event("tool_execution_end", { toolCallId: "form", toolName: "ask" });
+		n.read();
+		assert.equal(n.ledger.pendingRequest, null);
 	});
 
 	it("correlates approval and ask independently even when they share a tool-call id", () => {

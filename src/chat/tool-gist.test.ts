@@ -63,3 +63,14 @@ it("holds an observed duration to the same floor as a derived one, and marks onl
 	assert.deepEqual(toolGist({ ...base, observedMs: 4200 }).map(part => part.text), ["4.20 s"]);
 	assert.deepEqual(toolGist({ ...base, startedAt: 1_000, endedAt: 5_200 }).map(part => part.text), ["≈ 4.20 s"]);
 });
+
+it("counts the answers of an OMP 19.2 form ask and keeps the old shapes' count", () => {
+	const base = { name: "ask", args: { html: "<form></form>" }, body: "", notices: [], failed: false, settled: true } as const;
+	const answers = [{ name: "a", question: "A?", answer: "x" }, { name: "b", question: "B?", answer: ["y", "z"] }];
+	assert.deepEqual(toolGist({ ...base, details: { answers } }).map(part => part.text), ["2 questions"]);
+	assert.deepEqual(toolGist({ ...base, details: { answers: answers.slice(0, 1) } }).map(part => part.text), ["1 question"]);
+	assert.deepEqual(toolGist({ ...base, details: { answers: [], timedOut: true } }).map(part => part.text), ["Timed out — no answer was given"]);
+	assert.deepEqual(toolGist({ ...base, details: { answers: answers.slice(0, 1), timedOut: true } }).map(part => part.text), ["1 question", "Submitted the form's preselected answers after the timeout — not a user choice"]);
+	assert.deepEqual(toolGist({ ...base, details: { results: [{}, {}, {}] } }).map(part => part.text), ["3 questions"]);
+	assert.deepEqual(toolGist({ ...base, details: { question: "Q?" } }).map(part => part.text), ["1 question"]);
+});

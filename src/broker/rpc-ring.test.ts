@@ -165,6 +165,24 @@ describe("pinned dialogs", () => {
 		assert.equal(ring.stats().dialogs, 0);
 	});
 
+	it("pins an HTML form like an ask: it survives eviction and is released when answered or cancelled", () => {
+		const ring = new RpcLineRing();
+		const form = (id: string): string => JSON.stringify({ type: "extension_ui_request", id, method: "form", html: "<form><input name=\"q\"></form>", timeout: 30000 });
+		ring.append(form("form-1"));
+		ring.append(form("form-2"));
+		assert.equal(ring.stats().dialogs, 2);
+		for (let index = 0; index < 600; index += 1) ring.append(filler(index));
+		const lines = replayed(ring);
+		assert.equal(includesType(lines, "extension_ui_request", '"id":"form-1"'), true, "the pending form survives eviction");
+		assert.equal(includesType(lines, "extension_ui_request", '"id":"form-2"'), true);
+		assert.equal(ring.releaseDialog("form-1"), true, "an answer releases the form");
+		ring.append(cancel("form-2"));
+		const after = replayed(ring);
+		assert.equal(includesType(after, "extension_ui_request", '"id":"form-1"'), false, "an answered form is never replayed");
+		assert.equal(includesType(after, "extension_ui_request", '"id":"form-2"'), false, "a cancelled form is never replayed");
+		assert.equal(ring.stats().dialogs, 0);
+	});
+
 	it("does not pin fire-and-forget presentation requests, which are never answered", () => {
 		const ring = new RpcLineRing();
 		ring.append(JSON.stringify({ type: "extension_ui_request", id: "n-1", method: "notify", message: "hi" }));

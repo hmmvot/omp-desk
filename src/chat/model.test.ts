@@ -8,6 +8,7 @@ import { describe, it } from "node:test";
 import type { ChatEntry, ChatMessage } from "./messages.ts";
 import {
 	MAX_COMMAND_OUTPUTS,
+	MAX_FORM_HTML_CHARS,
 	MAX_COMMAND_OUTPUT_TEXT,
 	applyChatEntries,
 	applyChatEvent,
@@ -34,6 +35,7 @@ import { assistantMessage, messageEntry, toolResultMessage, userMessage } from "
 import { positionTranscript } from "./projection.ts";
 import { CLEAR_MARKER_TYPE } from "./clear.ts";
 import { splitClearedHistory } from "./cleared-history.ts";
+import { FORM_REQUEST_TITLE } from "../shared/form-request-title.ts";
 
 const EPOCH: ChatEpoch = { nonce: "n", counter: 1 };
 
@@ -373,6 +375,41 @@ describe("dialogs", () => {
 		assert.equal(askAnswersMatch(request, [{ id: "q1", selectedOptions: ["Narrow", "Wide"] }, ok[1]!]), false, "single-select takes one");
 		assert.equal(askAnswersMatch(request, [{ id: "q1", selectedOptions: ["Narrow"], customInput: "x" }, ok[1]!]), false, "single-select is one answer or a custom one");
 		assert.equal(askAnswersMatch(request, [ok[0]!, { id: "q2", selectedOptions: ["Unit", "Unit"] }]), false, "no repeated option");
+	});
+
+	it("normalizes a form frame, which has no title, keeping its html verbatim", () => {
+		const html = "  <form>\n<input name=\"a\">\u0000</form>  ";
+		assert.deepEqual(normalizeUiRequest({ id: "f1", method: "form", html }), { id: "f1", method: "form", title: FORM_REQUEST_TITLE, html });
+		assert.deepEqual(normalizeUiRequest({ id: "f1", method: "form", html, timeout: 90_000, title: "ignored" }), { id: "f1", method: "form", title: FORM_REQUEST_TITLE, html, timeoutMs: 90_000 });
+		assert.deepEqual(normalizeUiRequest({ id: "f1", method: "form", html, timeout: 24 * 60 * 60 * 1000 }), { id: "f1", method: "form", title: FORM_REQUEST_TITLE, html, timeoutMs: 24 * 60 * 60 * 1000 }, "24 h is the longest limit");
+		for (const timeout of [0, -1, 1.5, Number.NaN, 24 * 60 * 60 * 1000 + 1, "5", null]) {
+			assert.deepEqual(normalizeUiRequest({ id: "f1", method: "form", html, timeout }), { id: "f1", method: "form", title: FORM_REQUEST_TITLE, html }, String(timeout));
+		}
+	});
+
+	it("refuses a form it cannot show: no html, blank html, too much html, a bad id", () => {
+		for (const frame of [
+			{ id: "f1", method: "form" },
+			{ id: "f1", method: "form", html: 5 },
+			{ id: "f1", method: "form", html: "" },
+			{ id: "f1", method: "form", html: " \n\t " },
+			{ id: "f1", method: "form", html: "x".repeat(MAX_FORM_HTML_CHARS + 1) },
+			{ id: "", method: "form", html: "<form></form>" },
+			{ id: "x".repeat(257), method: "form", html: "<form></form>" },
+			{ id: 7, method: "form", html: "<form></form>" },
+		]) {
+			assert.equal(normalizeUiRequest(frame), null, JSON.stringify(frame).slice(0, 80));
+		}
+		assert.notEqual(normalizeUiRequest({ id: "f1", method: "form", html: "x".repeat(MAX_FORM_HTML_CHARS) }), null, "the bound itself is allowed");
+	});
+
+	it("queues a form and closes it on cancel like any dialog", () => {
+		const form = normalizeUiRequest({ id: "f1", method: "form", html: "<form></form>" });
+		assert.ok(form !== null);
+		let model = applyChatUiRequest(createChatModel(), form);
+		assert.equal(model.uiRequest?.id, "f1");
+		model = applyChatUiCancel(model, "f1");
+		assert.equal(model.uiRequest, null);
 	});
 });
 

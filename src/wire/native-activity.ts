@@ -7,6 +7,7 @@ import {
 	type ControlNativeActivityOutcome,
 } from "./control-protocol.ts";
 import { notificationLine } from "../shared/notification-text.ts";
+import { FORM_REQUEST_TITLE } from "../shared/form-request-title.ts";
 import type { TurnActivity, TurnNotice, NotificationSuppression } from "./notifications.ts";
 
 export const NATIVE_ACTIVITY_HOOKS = ["agent_start", "message_end", "agent_end", "tool_execution_start", "tool_execution_end", "tool_approval_requested", "tool_approval_resolved"] as const;
@@ -83,7 +84,9 @@ export class NativeActivityJournal {
 			this.#append({ kind: "approval_end", sessionId, toolCallId });
 		} else if (event.toolName === "ask") {
 			if (kind === "tool_execution_end") this.#append({ kind: "ask_end", sessionId, toolCallId });
-			else if (record(event.args) && Array.isArray(event.args.questions) && record(event.args.questions[0]) && typeof event.args.questions[0].question === "string") {
+			else if (record(event.args) && typeof event.args.html === "string") {
+				this.#append({ kind: "ask_start", sessionId, toolCallId, question: notificationLine(FORM_REQUEST_TITLE, CONTROL_NATIVE_ACTIVITY_QUESTION_POINTS) });
+			} else if (record(event.args) && Array.isArray(event.args.questions) && record(event.args.questions[0]) && typeof event.args.questions[0].question === "string") {
 				this.#append({ kind: "ask_start", sessionId, toolCallId, question: notificationLine(event.args.questions[0].question, CONTROL_NATIVE_ACTIVITY_QUESTION_POINTS) });
 			}
 		}

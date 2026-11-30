@@ -375,6 +375,7 @@ const BRIDGE_OPERATIONS: Record<string, true> = {
   "chat-btw-request": true,
   "chat-subagent-read": true,
   "chat-magic-keywords-read": true,
+  "chat-form-image-read": true,
   "terminal-attach": true,
   "terminal-probe": true,
   "terminal-input": true,
@@ -3673,9 +3674,9 @@ export function createWindow(deps: WindowDeps) {
         .catch(() => refuseBridgeRequest(session, route.routeGeneration, request.requestId));
       return;
     }
-    if (request.operation === "chat-subagent-read" || request.operation === "chat-magic-keywords-read" ||
+    if (request.operation === "chat-subagent-read" || request.operation === "chat-magic-keywords-read" || request.operation === "chat-form-image-read" ||
         request.operation === "terminal-link-validate" || request.operation === "terminal-link-symbols" || request.operation === "terminal-link-open") {
-      // Child history, the magic-keywords query and local file navigation are presentation,
+      // Child history, the magic-keywords query, a form's pictures and local file navigation are presentation,
       // not writer mutations. The authenticated current document still owns the
       // request; runtime epoch and post-I/O document checks remain authoritative.
       const parsed = parseGuestWebviewMessage({ ...(payload as Record<string, unknown>), type: `omp:${request.operation}` });
@@ -6432,7 +6433,7 @@ export function createWindow(deps: WindowDeps) {
       return;
     }
     if (parsed.type === "omp:chat-load-older" || parsed.type === "omp:chat-resume" ||
-        parsed.type === "omp:chat-subagent-read" || parsed.type === "omp:chat-magic-keywords-read") {
+        parsed.type === "omp:chat-subagent-read" || parsed.type === "omp:chat-magic-keywords-read" || parsed.type === "omp:chat-form-image-read") {
       await s.guestDispatcher.runChatCommand(state.tabId, parsed, panelChatPage(state, panel));
       return;
     }

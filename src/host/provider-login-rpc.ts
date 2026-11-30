@@ -411,6 +411,7 @@ export class LoginSession {
 					case "confirm":
 					case "editor":
 					case "ask":
+					case "form":
 						// A dialog this flow has no place for: never leave OMP waiting on it.
 						if (typeof frame.id === "string") this.#send(encodeUiResponse(frame.id, { cancelled: true }));
 						return;

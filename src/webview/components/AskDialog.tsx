@@ -24,7 +24,7 @@ import { Markdown } from "./Markdown";
 
 type AskRequest = Extract<ChatUiRequest, { method: "ask" }>;
 
-const OTHER_LABEL = "Other (type your own)";
+export const OTHER_LABEL = "Other (type your own)";
 const RECOMMENDED_SUFFIX = " (Recommended)";
 const MAX_TAB_CHARS = 24;
 
@@ -74,7 +74,7 @@ export interface AskOptionRowProps {
 	role?: "radio" | "checkbox";
 	checked?: boolean;
 	marker: string;
-	label: string;
+	label: ReactNode;
 	description?: string;
 	/** The option has a preview, shown below the list while the row is highlighted. */
 	hasPreview?: boolean;
@@ -122,15 +122,33 @@ function formatCountdown(seconds: number): string {
 	return minutes < 60 ? `${minutes} min ${String(seconds % 60).padStart(2, "0")} s` : `${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, "0")} min`;
 }
 
-/** The countdown to OMP's own timeout: it answers the recommended option of every question and closes the dialog. */
-function AskCountdown({ timeoutMs, expiresAt }: { timeoutMs: number; expiresAt: number | undefined }): ReactNode {
+/**
+ * The countdown to OMP's own timeout. An `ask` dialog says OMP answers the recommended option of every question; a form passes
+ * its own sentence (OMP submits the form's preselected answers) and a muted note below it.
+ */
+export function AskCountdown({
+	timeoutMs,
+	expiresAt,
+	label = "Answers itself in",
+	title = "When the time runs out, OMP answers the recommended option of every question",
+	note,
+}: {
+	timeoutMs: number;
+	expiresAt: number | undefined;
+	label?: string;
+	title?: string;
+	note?: string;
+}): ReactNode {
 	const [mountedAt] = useState(() => Date.now());
 	useSecondTick(true);
 	const seconds = askSecondsLeft(timeoutMs, expiresAt ?? mountedAt + timeoutMs, Date.now());
 	return (
-		<div className="omp-ask-timer" role="timer" title="When the time runs out, OMP answers the recommended option of every question">
-			<span className="codicon codicon-clock" aria-hidden="true" /> Answers itself in {formatCountdown(seconds)}
-		</div>
+		<>
+			<div className="omp-ask-timer" role="timer" title={title}>
+				<span className="codicon codicon-clock" aria-hidden="true" /> {label} {formatCountdown(seconds)}
+			</div>
+			{note !== undefined && <div className="omp-ask-help">{note}</div>}
+		</>
 	);
 }
 
