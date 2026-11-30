@@ -43,8 +43,26 @@ function ParseErrors({ details, expanded }: { details: Record<string, unknown>; 
 	const errors = strings(details.parseErrors);
 	return errors.length > 0 ? <Section title={`Parse errors · ${scalar(details.parseErrorsTotal) || errors.length}`}><LimitedList items={errors} expanded={expanded} render={error => <span className="omp-native-error">{string(error)}</span>} /></Section> : null;
 }
+/**
+ * An `ask` of OMP 19.2: arguments `{html}`, details `{answers, notes?, timedOut?}`. A cancelled ask is a thrown
+ * abort, which the agent loop records as an error with empty details, so it is an error with no `answers`.
+ */
+function askForm(c: ToolRenderContext, answers: Record<string, unknown>[] | undefined): ToolSemanticView {
+	const d = c.details;
+	const rows = answers ?? [];
+	const notes = records(d.notes);
+	const timedOut = d.timedOut === true;
+	const cancelled = c.hasResult && c.isError && answers === undefined;
+	return { title: !c.hasResult && !c.isError ? "Waiting for your answer" : "Ask", icon: "question", family: "ask", target: string(rows[0]?.question), meta: rows.length > 1 ? [`${rows.length} questions`] : undefined,
+		body: <>{timedOut && rows.length > 0 && <div className="omp-native-warning">{"Submitted the form's preselected answers after the timeout — not a user choice"}</div>}{timedOut && rows.length === 0 && <div className="omp-native-warning">Timed out — no answer was given</div>}{rows.map((row, index) => {
+			const answer = Array.isArray(row.answer) ? row.answer.map(scalar).filter(Boolean).join(", ") : scalar(row.answer);
+			return <Section key={index} title={string(row.name) || `Question ${index + 1}`}><Markdown text={string(row.question)} />{answer ? <div className="omp-native-selected"><Markdown text={answer} emphasis={false} /></div> : <div className="omp-empty-note">No answer</div>}{notes.filter(note => string(note.name) === string(row.name)).map((note, i) => <div key={i} className="omp-empty-note">{string(note.option)}: {string(note.text)}</div>)}</Section>;
+		})}{cancelled && <div className="omp-native-warning">Cancelled</div>}{!c.hasResult && <div className="omp-empty-note">Waiting for your answer…</div>}{c.hasResult && !cancelled && !timedOut && rows.length === 0 && <TextPreview text={c.text} expanded={c.expanded} prose />}</> };
+}
 function ask(c: ToolRenderContext): ToolSemanticView {
 	const { args: a, details: d } = c;
+	const answers = Array.isArray(d.answers) ? records(d.answers) : undefined;
+	if (answers || typeof a.html === "string") return askForm(c, answers);
 	const questions = records(d.results).length ? records(d.results) : d.question !== undefined ? [d] : records(a.questions).length ? records(a.questions) : [a];
 	return { title: !c.hasResult && !c.isError ? "Waiting for your answer" : "Ask", icon: "question", family: "ask", target: string(questions[0]?.question), meta: questions.length > 1 ? [`${questions.length} questions`] : undefined, tone: d.chatRedirect === true ? "info" : undefined,
 		body: d.chatRedirect === true ? <Section title="Chat redirect">{strings(d.questions).map((question, index) => <Markdown key={index} text={question} />)}</Section> : <>{questions.map((question, index) => {

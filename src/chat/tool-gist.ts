@@ -153,8 +153,9 @@ export function toolGist(input: GistInput): readonly GistPart[] {
 			break;
 		}
 		case "ask": {
-			const count = records(details.results).length || (details.question !== undefined ? 1 : 0);
+			const count = Array.isArray(details.answers) ? details.answers.length : records(details.results).length || (details.question !== undefined ? 1 : 0);
 			if (count > 0) say(plural(count, "question"));
+			if (details.timedOut === true) say(count > 0 ? "Submitted the form's preselected answers after the timeout — not a user choice" : "Timed out — no answer was given", "warn");
 			break;
 		}
 		case "edit": case "apply_patch": case "ast_edit": case "todo": case "lsp": case "debug": break;

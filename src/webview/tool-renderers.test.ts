@@ -68,6 +68,41 @@ test("settled Ask distinguishes an unanswered single choice from a valid empty m
 	assert.match(html, /codicon-blank/);
 });
 
+const FORM_HTML = "<form><input name=\"scope\"><input name=\"areas\"></form>";
+const formAnswers = [{ name: "scope", question: "Which scope?", answer: "Whole repository" }, { name: "areas", question: "Which areas?", answer: ["UI", "Host"] }, { name: "limit", question: "How many?", answer: 3 }];
+const askForm = (details: unknown, over: { isError?: boolean; text?: string } = {}): string => api.card({ name: "ask", args: { html: FORM_HTML }, initiallyExpanded: true,
+	result: result("ask", over.text ?? "User answers: {}", details, over.isError ?? false) });
+
+test("an answered Ask form shows one question and answer row per answer, never Cancelled", () => {
+	const html = askForm({ answers: formAnswers, notes: [{ name: "scope", question: "Which scope?", option: "Whole repository", value: "all", text: "mind the tests" }] }, { text: "User answers:\n{\"scope\":\"Whole repository\",\"areas\":[\"UI\",\"Host\"],\"limit\":3}" });
+	assert.doesNotMatch(html, /Cancelled|Timed out|Waiting for your answer|preselected/);
+	for (const shown of ["Which scope?", "Whole repository", "Which areas?", "UI, Host", "How many?", "3", "mind the tests"]) assert.ok(html.includes(shown), shown);
+	assert.doesNotMatch(html, /User answers/, "the answers are the rows, not their JSON");
+	assert.match(html, /3 questions/);
+});
+
+test("a timed-out Ask form says so: no answer given, or the preselected answers submitted", () => {
+	const none = askForm({ answers: [], timedOut: true }, { text: "The ask timed out before the user answered its required fields; no answer was given." });
+	assert.match(none, /Timed out — no answer was given/);
+	assert.doesNotMatch(none, /Cancelled|preselected/);
+	const defaults = askForm({ answers: formAnswers.slice(0, 1), timedOut: true });
+	assert.match(defaults, /Submitted the form&#x27;s preselected answers after the timeout — not a user choice/);
+	assert.ok(defaults.includes("Whole repository"));
+	assert.doesNotMatch(defaults, /Cancelled|Timed out — no answer/);
+});
+
+test("an Ask form reads Cancelled only when the call failed with no answers in its details", () => {
+	const cancelled = askForm({}, { isError: true, text: "Ask tool was cancelled by the user" });
+	assert.match(cancelled, /Cancelled/);
+	assert.doesNotMatch(cancelled, /Timed out|Waiting for your answer/);
+	const invalid = askForm({ answers: [] }, { isError: true, text: "Error: ask takes one `html` string holding a <form>." });
+	assert.doesNotMatch(invalid, /Cancelled/);
+	assert.match(invalid, /ask takes one/);
+	const pending = api.card({ name: "ask", status: "running", args: { html: FORM_HTML }, initiallyExpanded: true });
+	assert.match(pending, /Waiting for your answer/);
+	assert.doesNotMatch(pending, /Cancelled|Question 1/);
+});
+
 test("native EditPreviewBatch renders every file diff and per-file error while running", () => {
 	const html = api.card({ name: "edit", args: {}, running: true, streamUpdate: { generation: 7, streaming: true, files: [
 		{ path: "src/a.ts", op: "update", diff: "--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-old\n+new", firstChangedLine: 1 },
