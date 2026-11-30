@@ -124,7 +124,7 @@ const TOOL_HEAD_RE = /^\{"type":"tool_execution_(?:start|end)","toolCallId":"((?
 const HEAD_CHARS = 256;
 const TAIL_CHARS = 128;
 /** `extension_ui_request` methods that wait for an answer; everything else is fire-and-forget. */
-const DIALOG_METHODS: Record<string, true> = { select: true, confirm: true, input: true, editor: true, ask: true };
+const DIALOG_METHODS: Record<string, true> = { select: true, confirm: true, input: true, editor: true, ask: true, form: true };
 
 /** The frame `type` (and leading `id`) of one JSONL line, or nulls for a line that does not match. */
 export function peekRpcLine(line: string): RpcLinePeek {

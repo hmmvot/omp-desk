@@ -28,6 +28,7 @@ import type { BranchPoint } from "./rewind.ts";
 import type { ChatExitReason } from "./exit-reason.ts";
 import { sanitizeAnsi, stripAnsi, withoutCutSgr } from "./ansi.ts";
 import { entrySharer } from "./entry-sharing.ts";
+import { FORM_REQUEST_TITLE } from "../shared/form-request-title.ts";
 
 // Vocabulary
 
@@ -164,22 +165,34 @@ export interface ChatAskAnswer {
 }
 
 /**
- * One dialog the child asked the user (`extension_ui_request` select|confirm|input|editor|ask).
+ * The answer to a `form` dialog: OMP's `data` object, one entry per named control. A radio, a single checkbox or a
+ * single select gives one string, a checkbox group or multi-select an array of strings, a number box a number.
+ */
+export type ChatFormData = Readonly<Record<string, string | number | readonly string[]>>;
+
+/**
+ * One dialog the child asked the user (`extension_ui_request` select|confirm|input|editor|ask|form).
  * `ask` carries every question of one tool call; its `title` is derived (the first question) so every consumer
- * of a pending dialog still has one line to show.
+ * of a pending dialog still has one line to show. A `form` carries OMP's HTML form verbatim in `html`; the frame has
+ * no title, so `title` is the fixed sentence `FORM_REQUEST_TITLE`.
  */
 export type ChatUiRequest =
 	| { id: string; method: "select"; title: string; options: readonly ChatUiOption[] }
 	| { id: string; method: "confirm"; title: string; message: string }
 	| { id: string; method: "input"; title: string; placeholder?: string; secret?: true }
 	| { id: string; method: "editor"; title: string; prefill?: string; promptStyle?: boolean }
-	| { id: string; method: "ask"; title: string; questions: readonly ChatAskQuestion[]; timeoutMs?: number; expiresAt?: number };
+	| { id: string; method: "ask"; title: string; questions: readonly ChatAskQuestion[]; timeoutMs?: number; expiresAt?: number }
+	| { id: string; method: "form"; title: string; html: string; timeoutMs?: number; expiresAt?: number };
 
-/** What the page sends back for a dialog. An `ask` is answered once, with one answer per question in request order. */
+/**
+ * What the page sends back for a dialog. An `ask` is answered once, with one answer per question in request order;
+ * a `form` with its `data`, or cancelled.
+ */
 export type ChatUiResponse =
 	| { id: string; value: string }
 	| { id: string; confirmed: boolean }
 	| { id: string; answers: readonly ChatAskAnswer[] }
+	| { id: string; data: ChatFormData }
 	| { id: string; cancelled: true };
 
 export interface ChatSlashCommand {
@@ -1425,7 +1438,25 @@ const MAX_UI_OPTIONS = 200;
 const MAX_ASK_QUESTIONS = 64;
 const MAX_ASK_PREVIEW = 20_000;
 const MAX_ASK_PREVIEW_TOTAL = 128 * 1024;
-const MAX_ASK_TIMEOUT_MS = 24 * 60 * 60 * 1000;
+/** Longest time limit a dialog may announce (an `ask` or a `form`). */
+export const MAX_UI_TIMEOUT_MS = 24 * 60 * 60 * 1000;
+/**
+ * Longest `html` of a `form` request, in characters: OMP's protocol-2 ceiling for one reassembled frame (64 MiB), so
+ * that no form OMP can send is refused for its size alone.
+ */
+export const MAX_FORM_HTML_CHARS = 64 * 1024 * 1024;
+/**
+ * Largest `data` answer of a form, measured as the length of `asciiJsonText(data)` (the bridge's encoding, which
+ * writes every character above `~` as `\uXXXX`): 192 KiB, below the bridge's 256 KiB frame limit with its envelope.
+ * A transport size, not a rule of the form. Measured by `formDataBytes` (`protocol/rpc.ts`); defined here because
+ * the chat layer may not import the protocol layer.
+ */
+export const MAX_FORM_DATA_BYTES = 192 * 1024;
+
+/** A dialog's time limit in milliseconds when the frame's `timeout` is a positive safe integer of at most {@link MAX_UI_TIMEOUT_MS}; shared by `ask` and `form`, which OMP times alike. */
+function uiTimeoutMs(timeout: unknown): number | undefined {
+	return typeof timeout === "number" && Number.isSafeInteger(timeout) && timeout > 0 && timeout <= MAX_UI_TIMEOUT_MS ? timeout : undefined;
+}
 
 /**
  * Bound an `ask` frame. Ids and option labels are answer keys the child compares by identity, so one that
@@ -1461,8 +1492,20 @@ function normalizeAskRequest(id: string, frame: Record<string, unknown>): ChatUi
 	const first = questions[0]!;
 	const title = clampText(questions.length === 1 ? first.question : `${first.question} (+${questions.length - 1} more)`, 500);
 	// OMP answers the recommended option of every question when this runs out, then closes the dialog with a `cancel`.
-	const timeoutMs = typeof frame.timeout === "number" && Number.isSafeInteger(frame.timeout) && frame.timeout > 0 && frame.timeout <= MAX_ASK_TIMEOUT_MS ? frame.timeout : undefined;
+	const timeoutMs = uiTimeoutMs(frame.timeout);
 	return { id, method: "ask", title, questions, ...(timeoutMs === undefined ? {} : { timeoutMs }) };
+}
+
+/**
+ * Bound a `form` frame (`{id, method: "form", html, timeout?}`). The HTML is kept verbatim: the page parses it
+ * later, and clamping or stripping it would change the form OMP validates the answer against. A blank or oversized
+ * one is unrenderable.
+ */
+function normalizeFormRequest(id: string, frame: Record<string, unknown>): ChatUiRequest | null {
+	const html = frame.html;
+	if (typeof html !== "string" || html.length > MAX_FORM_HTML_CHARS || !/\S/.test(html)) return null;
+	const timeoutMs = uiTimeoutMs(frame.timeout);
+	return { id, method: "form", title: FORM_REQUEST_TITLE, html, ...(timeoutMs === undefined ? {} : { timeoutMs }) };
 }
 
 /** Whether `answers` settles `request` the way the child accepts it: one per question in order, known labels once each, one choice for a single-select. */
@@ -1480,12 +1523,14 @@ export function askAnswersMatch(request: Extract<ChatUiRequest, { method: "ask" 
 }
 
 /**
- * Bound and normalize an `extension_ui_request` (select|confirm|input|editor|ask) frame. Returns `null` for a shape
+ * Bound and normalize an `extension_ui_request` (select|confirm|input|editor|ask|form) frame. Returns `null` for a shape
  * this module cannot render; the caller then answers `cancelled` so OMP is never left waiting.
  */
 export function normalizeUiRequest(frame: Record<string, unknown>): ChatUiRequest | null {
 	const id = frame.id;
+	// `ask` and `form` frames have no `title` of their own (`ask` derives one from its first question, `form` has a fixed one).
 	if (frame.method === "ask") return typeof id === "string" && id.length > 0 && id.length <= 256 ? normalizeAskRequest(id, frame) : null;
+	if (frame.method === "form") return typeof id === "string" && id.length > 0 && id.length <= 256 ? normalizeFormRequest(id, frame) : null;
 	const title = frame.title;
 	if (typeof id !== "string" || id.length === 0 || id.length > 256 || typeof title !== "string") return null;
 	const cleanTitle = clampText(title, 500);

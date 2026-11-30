@@ -65,7 +65,7 @@ export * from "./chat-messages.ts";
  * speaks another version, so a surviving page of an older build is never driven
  * by this host.
  */
-export const GUEST_PROTOCOL_VERSION = 9;
+export const GUEST_PROTOCOL_VERSION = 10;
 
 /**
  * Paths the completion popup may show for one query. The extension host asks

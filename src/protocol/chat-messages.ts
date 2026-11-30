@@ -54,7 +54,7 @@ import { parseChatGoal, parsePromptError, parseUsageLimit } from "../chat/host-s
 import { parseTodoPhases } from "../chat/todos.ts";
 import { parseJobFrames } from "../chat/background-jobs.ts";
 import type { EphemeralItem } from "../chat/projection.ts";
-import { MAX_EPHEMERAL_ITEMS, MAX_QUEUED_ITEMS, MAX_QUEUED_TEXT_LENGTH, MAX_QUEUED_TOTAL_BYTES, MAX_WIDGET_LINES, normalizeQueuedMessages, queuedJsonBytes } from "../chat/model.ts";
+import { MAX_EPHEMERAL_ITEMS, MAX_FORM_DATA_BYTES, MAX_FORM_HTML_CHARS, MAX_QUEUED_ITEMS, MAX_QUEUED_TEXT_LENGTH, MAX_QUEUED_TOTAL_BYTES, MAX_UI_TIMEOUT_MS, MAX_WIDGET_LINES, normalizeQueuedMessages, queuedJsonBytes } from "../chat/model.ts";
 import { NAVIGATE_REFUSAL_SENTENCES, parseBranchPoints, type NavigateRefusal, type NavigationKind } from "../chat/rewind.ts";
 import { SUBAGENT_CHUNK_CHARS } from "../chat/subagent-transcript.ts";
 import { parseChatExitReason } from "../chat/exit-reason.ts";
@@ -65,6 +65,7 @@ import type {
 	ChatEventFrame,
 	ChatHeader,
 	ChatAskAnswer,
+	ChatFormData,
 	ChatAskQuestion,
 	ChatLiteModel,
 	ChatPendingControl,
@@ -88,6 +89,7 @@ import { isEmptyStateKeyCommand, MAX_KEY_CONFLICTS, MAX_KEY_HINTS, MAX_KEY_LENGT
 import { MAX_LINK_RULES, parseLinkRuleEntry, type LinkRuleEntry } from "../shared/link-rules.ts";
 import { isMagicKeywordId, MAGIC_KEYWORDS, type MagicKeywordId } from "../shared/magic-keywords.ts";
 import { parseBtwHostMessage, parseBtwRequest, type ChatBtwHostMessage, type ChatBtwRequestMessage } from "./btw-messages.ts";
+import { formDataBytes } from "./rpc.ts";
 
 // Bounds
 
@@ -133,6 +135,12 @@ const MAX_LABEL_LENGTH = 64;
 const MAX_UI_OPTIONS = 200;
 const MAX_ASK_QUESTIONS = 64;
 const MAX_ASK_PREVIEW = 20_000;
+/** Entries one `form` answer may carry (one per named control). */
+const MAX_FORM_DATA_ENTRIES = 4_096;
+/** Longest control name in a `form` answer. */
+const MAX_FORM_DATA_KEY_LENGTH = 1_024;
+/** Values of one checkbox group or multi-select in a `form` answer. */
+const MAX_FORM_DATA_VALUES = 4_096;
 const MAX_ACTIVE_TOOLS = 256;
 const MAX_PENDING_ROWS = 1_024;
 const MAX_COMMANDS = 500;
@@ -750,6 +758,35 @@ function parseActiveTool(value: unknown): ActiveTool | null {
 	return tool;
 }
 
+/**
+ * A form's `data`: a plain object of bounded entries, each a string, a finite number or an array of strings, whose
+ * encoded size is within `MAX_FORM_DATA_BYTES`. The copy has a null prototype and takes only own keys, so a control
+ * named `__proto__` is an ordinary key (OMP does the same).
+ */
+function parseFormData(value: unknown): ChatFormData | null {
+	if (!isRecord(value)) return null;
+	const prototype = Object.getPrototypeOf(value);
+	if (prototype !== Object.prototype && prototype !== null) return null;
+	const keys = Object.keys(value);
+	if (keys.length > MAX_FORM_DATA_ENTRIES) return null;
+	const data: Record<string, string | number | readonly string[]> = Object.create(null);
+	for (const key of keys) {
+		if (!Object.hasOwn(value, key) || key.length > MAX_FORM_DATA_KEY_LENGTH) return null;
+		const entry: unknown = value[key];
+		if (typeof entry === "string") {
+			if (entry.length > MAX_CHAT_UI_VALUE_LENGTH) return null;
+			data[key] = entry;
+		} else if (isFiniteNumber(entry)) {
+			data[key] = entry;
+		} else if (Array.isArray(entry) && entry.length <= MAX_FORM_DATA_VALUES && entry.every((item): item is string => isText(item, MAX_CHAT_UI_VALUE_LENGTH))) {
+			data[key] = [...entry] as string[];
+		} else {
+			return null;
+		}
+	}
+	return formDataBytes(data) <= MAX_FORM_DATA_BYTES ? data : null;
+}
+
 /** One dialog. A shape this page cannot render is refused, so the host is never left thinking it was shown. */
 export function parseChatUiRequest(value: unknown): ChatUiRequest | null {
 	if (!isRecord(value) || !isName(value.id, MAX_ID_LENGTH) || typeof value.title !== "string" || value.title.length > 2_000) return null;
@@ -783,6 +820,13 @@ export function parseChatUiRequest(value: unknown): ChatUiRequest | null {
 			if (prefill !== undefined) request.prefill = prefill;
 			if (value.promptStyle !== undefined) request.promptStyle = value.promptStyle;
 			return request;
+		}
+		case "form": {
+			// The frame has no title of its own (the host sets the fixed sentence); the html is kept verbatim for the page's parser.
+			if (typeof value.html !== "string" || value.html.length > MAX_FORM_HTML_CHARS || !/\S/.test(value.html)) return null;
+			if (value.timeoutMs !== undefined && !(isCount(value.timeoutMs) && value.timeoutMs > 0 && value.timeoutMs <= MAX_UI_TIMEOUT_MS)) return null;
+			if (value.expiresAt !== undefined && !(isCount(value.expiresAt) && value.timeoutMs !== undefined)) return null;
+			return { id, method: "form", title, html: value.html, ...(value.timeoutMs === undefined ? {} : { timeoutMs: value.timeoutMs }), ...(value.expiresAt === undefined ? {} : { expiresAt: value.expiresAt }) };
 		}
 		case "ask": {
 			if (!Array.isArray(value.questions) || value.questions.length === 0 || value.questions.length > MAX_ASK_QUESTIONS) return null;
@@ -1510,7 +1554,7 @@ export function parseChatWebviewMessage(value: unknown): ChatWebviewMessage | nu
 			if (!isRecord(response) || !isName(response.id, MAX_ID_LENGTH)) return null;
 			const { id } = response;
 			// Exactly one answer field: a response naming two would be ambiguous to settle.
-			const answers = ["value", "confirmed", "cancelled", "answers"].filter(key => response[key] !== undefined);
+			const answers = ["value", "confirmed", "cancelled", "answers", "data"].filter(key => response[key] !== undefined);
 			if (answers.length !== 1) return null;
 			if (response.value !== undefined) {
 				if (!isText(response.value, MAX_CHAT_UI_VALUE_LENGTH)) return null;
@@ -1531,6 +1575,10 @@ export function parseChatWebviewMessage(value: unknown): ChatWebviewMessage | nu
 					given.push(customInput === undefined ? { id: raw.id, selectedOptions: raw.selectedOptions } : { id: raw.id, selectedOptions: raw.selectedOptions, customInput });
 				}
 				return { type: "omp:chat-ui-response", requestId, response: { id, answers: given } };
+			}
+			if (response.data !== undefined) {
+				const data = parseFormData(response.data);
+				return data === null ? null : { type: "omp:chat-ui-response", requestId, response: { id, data } };
 			}
 			return response.cancelled === true ? { type: "omp:chat-ui-response", requestId, response: { id, cancelled: true } } : null;
 		}

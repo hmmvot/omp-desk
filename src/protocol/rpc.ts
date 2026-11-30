@@ -14,10 +14,11 @@ import { parseSubagentFrame } from "../chat/agents.ts";
 import { parseNativeEventFrame } from "../chat/events.ts";
 import { footerGoal, parseFastMode, parsePromptError, parseSlowMode, parseUsageLimit } from "../chat/host-signals.ts";
 import { droppedFrameNotice, extensionErrorNotice } from "./frame-notices.ts";
-import type { ChatEventFrame, ChatLiteModel, ChatLiteState, ChatSlashCommand } from "../chat/model.ts";
+import type { ChatEventFrame, ChatFormData, ChatLiteModel, ChatLiteState, ChatSlashCommand } from "../chat/model.ts";
 import { normalizeQueuedMessages } from "../chat/model.ts";
 import type { AssistantMessage } from "../chat/messages.ts";
 import { isRecord } from "../shared/guards.ts";
+import { asciiJsonText } from "./bridge-protocol.ts";
 
 /** What the broker reports about its child. Mapped from the broker's status payload by the handle. */
 export interface RpcChildStatus {
@@ -234,12 +235,22 @@ export function encodeCommand(id: string, command: RpcCommand): string {
 	return JSON.stringify({ id, ...command });
 }
 
-/** The `extension_ui_response` a dialog answer becomes. `answers` settles an `ask`: one entry per question, in request order. */
+/** The `extension_ui_response` a dialog answer becomes. `answers` settles an `ask`: one entry per question, in request order; `data` settles a `form`. */
 export type RpcUiAnswer =
 	| { value: string }
 	| { confirmed: boolean }
 	| { answers: readonly { id: string; selectedOptions: readonly string[]; customInput?: string }[] }
+	| { data: ChatFormData }
 	| { cancelled: true; timedOut?: boolean };
+
+/**
+ * The size of a form's `data` as the bridge encodes it: the length of `asciiJsonText(data)`, which writes every
+ * character above `~` as `\uXXXX` (6 bytes, 12 outside the Basic Multilingual Plane). A count of UTF-8 bytes would
+ * undercount CJK text. The page parser and `RpcSession.respondUi` both refuse an answer over `MAX_FORM_DATA_BYTES`.
+ */
+export function formDataBytes(data: ChatFormData): number {
+	return asciiJsonText(data).length;
+}
 
 export function encodeUiResponse(id: string, answer: RpcUiAnswer): string {
 	return JSON.stringify({ type: "extension_ui_response", id, ...answer });

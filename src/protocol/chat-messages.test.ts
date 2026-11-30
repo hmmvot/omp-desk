@@ -27,11 +27,14 @@ import {
 	isChatRequestId,
 	parseChatEventFrame,
 	parseChatUiRequest,
+	MAX_CHAT_UI_VALUE_LENGTH,
 	parseChatHostMessage,
 	parseChatWebviewMessage,
 	splitChatSnapshot,
 } from "./chat-messages.ts";
 import { PTY_RPC_MAX_WRITE_BYTES } from "../wire/pty-protocol.ts";
+import { MAX_FORM_DATA_BYTES, MAX_FORM_HTML_CHARS } from "../chat/model.ts";
+import { FORM_REQUEST_TITLE } from "../shared/form-request-title.ts";
 
 const EPOCH = { nonce: "host-a", counter: 1 };
 const REQUEST_ID = "0123456789abcdef0123456789abcdef";
@@ -485,6 +488,93 @@ describe("parseChatWebviewMessage", () => {
 		]) {
 			assert.equal(parseChatUiRequest(bad), null, JSON.stringify(bad));
 		}
+	});
+
+	it("parses a form request with its bounds and refuses one it cannot render", () => {
+		const html = "<form><input name=\"a\"></form>";
+		const request = { id: "f1", method: "form", title: FORM_REQUEST_TITLE, html };
+		assert.deepEqual(parseChatUiRequest(request), request);
+		const timed = { ...request, timeoutMs: 90_000, expiresAt: 1_700_000_090_000 };
+		assert.deepEqual(parseChatUiRequest(timed), timed);
+		assert.deepEqual(parseChatHostMessage({ type: "omp:chat-ui-request", epoch: EPOCH, request: timed }), { type: "omp:chat-ui-request", epoch: EPOCH, request: timed });
+		assert.notEqual(parseChatUiRequest({ ...request, html: "x".repeat(MAX_FORM_HTML_CHARS) }), null, "the bound itself is allowed");
+		for (const bad of [
+			{ ...request, html: undefined },
+			{ ...request, html: 3 },
+			{ ...request, html: "" },
+			{ ...request, html: " \n " },
+			{ ...request, html: "x".repeat(MAX_FORM_HTML_CHARS + 1) },
+			{ ...request, timeoutMs: 0 },
+			{ ...request, timeoutMs: 24 * 60 * 60 * 1000 + 1 },
+			{ ...request, timeoutMs: 1.5 },
+			{ ...request, expiresAt: 5 },
+			{ ...request, title: undefined },
+			{ ...request, id: "" },
+		]) {
+			assert.equal(parseChatUiRequest(bad), null, JSON.stringify(bad).slice(0, 80));
+		}
+	});
+
+	it("carries a form's data as a null-prototype copy and refuses what OMP would not take", () => {
+		const base = { type: "omp:chat-ui-response", requestId: REQUEST_ID };
+		const data = { name: "Ada", count: 3, ratio: -0.5, tags: ["x", "y"], none: [] as string[], blank: "" };
+		const parsed = parseChatWebviewMessage({ ...base, response: { id: "f1", data } });
+		assert.ok(parsed?.type === "omp:chat-ui-response" && "data" in parsed.response);
+		assert.equal(Object.getPrototypeOf(parsed.response.data), null);
+		assert.deepEqual({ ...parsed.response.data }, data);
+		const empty = parseChatWebviewMessage({ ...base, response: { id: "f1", data: {} } });
+		assert.ok(empty?.type === "omp:chat-ui-response" && "data" in empty.response, "a form with nothing answered is an empty object");
+		assert.deepEqual({ ...empty.response.data }, {});
+
+		// A control named `__proto__` is an ordinary key, as in OMP, and never reaches the prototype.
+		const hostile = parseChatWebviewMessage({ ...base, response: { id: "f1", data: JSON.parse("{\"__proto__\":\"x\",\"constructor\":\"y\"}") } });
+		assert.ok(hostile?.type === "omp:chat-ui-response" && "data" in hostile.response);
+		assert.deepEqual(Object.keys(hostile.response.data), ["__proto__", "constructor"]);
+		assert.equal(Object.getPrototypeOf(hostile.response.data), null);
+		assert.equal(Object.prototype.hasOwnProperty.call(Object.prototype, "x"), false, "nothing leaked onto Object.prototype");
+
+		for (const bad of [
+			null,
+			"x",
+			7,
+			["a"],
+			{ a: null },
+			{ a: true },
+			{ a: { nested: "x" } },
+			{ a: Number.NaN },
+			{ a: Number.POSITIVE_INFINITY },
+			{ a: [1] },
+			{ a: ["x", null] },
+			{ a: [["x"]] },
+			{ ["k".repeat(1_025)]: "x" },
+			{ a: "x".repeat(MAX_CHAT_UI_VALUE_LENGTH + 1) },
+			{ a: Array.from({ length: 4_097 }, () => "x") },
+			Object.fromEntries(Array.from({ length: 4_097 }, (_, index) => [`k${index}`, "x"])),
+		]) {
+			assert.equal(parseChatWebviewMessage({ ...base, response: { id: "f1", data: bad } }), null, JSON.stringify(bad)?.slice(0, 80));
+		}
+		const nonPlain = Object.assign(Object.create({ inherited: "x" }), { a: "b" });
+		assert.equal(parseChatWebviewMessage({ ...base, response: { id: "f1", data: nonPlain } }), null, "an object with a foreign prototype is not plain");
+		for (const response of [
+			{ id: "f1", data, cancelled: true },
+			{ id: "f1", data, value: "x" },
+			{ id: "f1", data, confirmed: true },
+			{ id: "f1", data, answers: [{ id: "q", selectedOptions: [] }] },
+		]) {
+			assert.equal(parseChatWebviewMessage({ ...base, response }), null, JSON.stringify(response).slice(0, 80));
+		}
+	});
+
+	it("measures a form's data as the bridge encodes it", () => {
+		const base = { type: "omp:chat-ui-response", requestId: REQUEST_ID };
+		const answer = (data: Record<string, unknown>) => parseChatWebviewMessage({ ...base, response: { id: "f1", data } });
+		// `{"a":"…"}` is 8 characters of envelope; ASCII counts one each, a BMP character six, an astral character twelve.
+		assert.notEqual(answer({ a: "x".repeat(MAX_FORM_DATA_BYTES - 8) }), null, "the bound itself is allowed");
+		assert.equal(answer({ a: "x".repeat(MAX_FORM_DATA_BYTES - 7) }), null);
+		assert.notEqual(answer({ a: "\u4e2d".repeat(Math.floor((MAX_FORM_DATA_BYTES - 8) / 6)) }), null, "CJK at 6 per character");
+		assert.equal(answer({ a: "\u4e2d".repeat(Math.floor((MAX_FORM_DATA_BYTES - 8) / 6) + 1) }), null, "64,000 CJK characters are 192 KiB of UTF-8 but over the bound once escaped");
+		assert.notEqual(answer({ a: "\u{1f600}".repeat(Math.floor((MAX_FORM_DATA_BYTES - 8) / 12)) }), null, "astral at 12 per character");
+		assert.equal(answer({ a: "\u{1f600}".repeat(Math.floor((MAX_FORM_DATA_BYTES - 8) / 12) + 1) }), null);
 	});
 
 	it("carries load-older, resume and abort, and refuses a load-older without an anchor", () => {

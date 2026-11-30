@@ -9,6 +9,8 @@ import {
 	DENIED_SLASH_COMMANDS,
 	classifySlashInput,
 	encodeCommand,
+	encodeUiResponse,
+	formDataBytes,
 	parseCommands,
 	parseStateData,
 	toChatEventFrame,
@@ -140,5 +142,32 @@ describe("bounded get_state tool descriptors", () => {
 			assert.ok(parsed);
 			assert.equal(parsed.dumpTools, null);
 		}
+	});
+});
+
+describe("encodeUiResponse", () => {
+	it("writes a form's data beside the id, whatever its value shapes", () => {
+		const data = { name: "Ada", count: 3, tags: ["x", "y"], none: [] as string[] };
+		assert.deepEqual(JSON.parse(encodeUiResponse("f1", { data })), { type: "extension_ui_response", id: "f1", data });
+		assert.equal(encodeUiResponse("f1", { data: {} }), '{"type":"extension_ui_response","id":"f1","data":{}}');
+	});
+
+	it("keeps a `__proto__` control as an ordinary key on the line", () => {
+		const data: Record<string, string> = Object.create(null);
+		data.__proto__ = "x";
+		assert.equal(encodeUiResponse("f1", { data }), '{"type":"extension_ui_response","id":"f1","data":{"__proto__":"x"}}');
+	});
+
+	it("writes cancelled without a timedOut the caller did not set", () => {
+		assert.equal(encodeUiResponse("f1", { cancelled: true }), '{"type":"extension_ui_response","id":"f1","cancelled":true}');
+	});
+});
+
+describe("formDataBytes", () => {
+	it("measures the answer as the bridge writes it: every character above `~` is escaped", () => {
+		assert.equal(formDataBytes({ a: "xy" }), '{"a":"xy"}'.length);
+		assert.equal(formDataBytes({ a: "\u4e2d" }), '{"a":"'.length + 6 + '"}'.length, "a BMP character is 6");
+		assert.equal(formDataBytes({ a: "\u{1f600}" }), '{"a":"'.length + 12 + '"}'.length, "an astral character is 12");
+		assert.equal(formDataBytes({ a: ["x"], b: 1 }), '{"a":["x"],"b":1}'.length);
 	});
 });
